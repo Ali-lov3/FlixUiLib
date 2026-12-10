@@ -102,7 +102,9 @@ local function ToVector2(v)
 	return Vector2.zero
 end
 
-local function ApplyIcon(obj, icon)
+local IconAlias = { house = "home", home = "house" }
+
+local function ApplyIcon(obj, icon, tried)
 	if not icon then
 		return
 	end
@@ -135,6 +137,12 @@ local function ApplyIcon(obj, icon)
 					end
 				end
 			end
+		end
+	end
+	if image == "rbxassetid://0" and not tried and type(icon) == "string" then
+		local alt = IconAlias[icon:lower()]
+		if alt then
+			return ApplyIcon(obj, alt, true)
 		end
 	end
 	obj.Image = image
@@ -344,6 +352,8 @@ function Item:Set(v, silent)
 		self.v = math.clamp(n, self.min, self.max)
 	elseif t == "i" or t == "l" then
 		self.v = tostring(v == nil and "" or v)
+	elseif t == "k" then
+		self.v = (v == nil or v == "") and "None" or tostring(v)
 	elseif t == "c" then
 		local col = ToColor(v)
 		if col then
@@ -767,6 +777,9 @@ function Library:CreateWindow(opts)
 	table.insert(Conns, Gui:GetPropertyChangedSignal("AbsoluteSize"):Connect(Rescale))
 
 	local Track, ScrollLock
+	local Listening, JustBound
+	local Keybinds = {}
+	local SetKeyState, UpdateKeyList
 	table.insert(Conns, UIS.InputChanged:Connect(function(i)
 		if Track and (i.UserInputType == Enum.UserInputType.MouseMovement or i.UserInputType == Enum.UserInputType.Touch) then
 			Track(i)
@@ -1209,6 +1222,35 @@ function Library:CreateWindow(opts)
 				task.spawn(Safe, it.Callback)
 			end)
 			return y + 24
+		elseif t == "k" then
+			local lb = Txt(p, X, y + 9, it.n, C.Dim, nil, 150)
+			lb.TextTruncate = Enum.TextTruncate.AtEnd
+			local bx = Box(p, X + 150, y - 1, 72, 14, { C.Line }, nil, G.p)
+			local kt = Txt(p, X + 186, y + 9, "", C.Text, "c", 72)
+			local hit = Hit(p, X + 150, y - 1, 72, 14)
+			local function Draw()
+				kt.Text = it.listening and "..." or ("[" .. it.v .. "]")
+				Tw(bx, 0.12, { BackgroundColor3 = it.listening and C.Accent or C.Line })
+			end
+			hit.MouseButton1Click:Connect(function()
+				Close()
+				if Listening and Listening ~= it then
+					Listening.listening = false
+					Listening:Refresh()
+				end
+				it.listening = true
+				Listening = it
+				Draw()
+			end)
+			hit.MouseButton2Click:Connect(function()
+				local order = { Toggle = "Hold", Hold = "Always", Always = "Toggle" }
+				it.mode = order[it.mode] or "Toggle"
+				SetKeyState(it, it.mode == "Always")
+				UpdateKeyList()
+			end)
+			it.refresh = Draw
+			Draw()
+			return y + 18
 		elseif t == "i" then
 			Txt(p, X, y + 10, it.n, C.Dim)
 			local bx = Box(p, X, y + 14, 222, 16, { C.Line }, nil, G.p)
@@ -1553,6 +1595,25 @@ function Library:CreateWindow(opts)
 		return it
 	end
 
+	function SectionApi:AddKeybind(o)
+		local mode = o.Mode
+		if mode ~= "Hold" and mode ~= "Always" then
+			mode = "Toggle"
+		end
+		local it = { t = "k", v = "None", mode = mode, state = false }
+		AddItem(self, it, o, o.Name)
+		it.StateCallback = o.StateCallback
+		it:Set(o.Default or "None", true)
+		it.default = it.v
+		Library.Flags[it.flag] = it.v
+		Library.Flags[it.flag .. "_State"] = false
+		table.insert(Keybinds, it)
+		if mode == "Always" then
+			SetKeyState(it, true)
+		end
+		return it
+	end
+
 	function SectionApi:AddDropdown(o)
 		local it = { t = "d", o = o.Options or {}, sel = { 1 }, multi = o.Multi == true }
 		AddItem(self, it, o, o.Name)
@@ -1663,10 +1724,138 @@ function Library:CreateWindow(opts)
 	end)
 
 	table.insert(Conns, UIS.InputBegan:Connect(function(i, processed)
-		if not processed and i.KeyCode == MenuKey then
+		if not processed and not Listening and not JustBound and i.KeyCode == MenuKey then
 			SetMenu(not MenuOpen)
 		end
 	end))
+
+	local KeyListWidth = 150
+	local KeyListFrame = Box(Gui, 12, 140, KeyListWidth, 22, { C.Black, C.Line }, nil, G.p)
+	Grad(Fill(KeyListFrame, 1, 1, KeyListWidth - 2, 2, C.White), C.Dark, C.Accent, 0)
+	Txt(KeyListFrame, 8, 17, "Keybinds", C.Text, nil, 120)
+	KeyListFrame.Visible = opts.KeybindList ~= false
+	local KeyRows = New("Frame", { BackgroundTransparency = 1, Size = UDim2.fromScale(1, 1) }, KeyListFrame)
+	local KeyDrag = Hit(KeyListFrame, 0, 0, KeyListWidth, 20)
+	KeyDrag.InputBegan:Connect(function(i)
+		if IsPress(i) then
+			local start, origin = Vector2.new(i.Position.X, i.Position.Y), KeyListFrame.Position
+			Track = function(c)
+				local d = Vector2.new(c.Position.X, c.Position.Y) - start
+				KeyListFrame.Position = UDim2.fromOffset(origin.X.Offset + d.X, origin.Y.Offset + d.Y)
+			end
+		end
+	end)
+
+	UpdateKeyList = function()
+		KeyRows:ClearAllChildren()
+		local n = 0
+		for _, it in ipairs(Keybinds) do
+			if it.state then
+				local y = 38 + n * 14
+				local nm = Txt(KeyRows, 8, y, it.n, C.Text, nil, 76)
+				nm.TextTruncate = Enum.TextTruncate.AtEnd
+				Txt(KeyRows, KeyListWidth - 8, y, "[" .. it.v .. "]", C.Dim, "r", 60)
+				n = n + 1
+			end
+		end
+		KeyListFrame.Size = UDim2.fromOffset(KeyListWidth, 22 + (n > 0 and n * 14 + 6 or 0))
+	end
+
+	SetKeyState = function(it, s)
+		if it.state == s then
+			return
+		end
+		it.state = s
+		Library.Flags[it.flag .. "_State"] = s
+		Safe(it.StateCallback, s)
+		UpdateKeyList()
+	end
+
+	table.insert(Conns, UIS.InputBegan:Connect(function(i, processed)
+		if Listening then
+			if i.UserInputType == Enum.UserInputType.Keyboard then
+				local it = Listening
+				Listening, JustBound = nil, true
+				task.defer(function()
+					JustBound = false
+				end)
+				it.listening = false
+				it:Set(i.KeyCode == Enum.KeyCode.Escape and "None" or i.KeyCode.Name)
+				it:Refresh()
+				UpdateKeyList()
+			end
+			return
+		end
+		if processed or i.UserInputType ~= Enum.UserInputType.Keyboard then
+			return
+		end
+		for _, it in ipairs(Keybinds) do
+			if it.v ~= "None" and it.v == i.KeyCode.Name then
+				if it.mode == "Hold" then
+					SetKeyState(it, true)
+				elseif it.mode == "Toggle" then
+					SetKeyState(it, not it.state)
+				end
+			end
+		end
+	end))
+
+	table.insert(Conns, UIS.InputEnded:Connect(function(i)
+		if i.UserInputType ~= Enum.UserInputType.Keyboard then
+			return
+		end
+		for _, it in ipairs(Keybinds) do
+			if it.mode == "Hold" and it.v == i.KeyCode.Name then
+				SetKeyState(it, false)
+			end
+		end
+	end))
+
+	local NoteHolder = New("Frame", {
+		BackgroundTransparency = 1,
+		AnchorPoint = Vector2.new(1, 1),
+		Position = UDim2.new(1, -12, 1, -12),
+		Size = UDim2.fromOffset(220, 300),
+	}, Gui)
+	New("UIListLayout", {
+		Padding = UDim.new(0, 6),
+		SortOrder = Enum.SortOrder.LayoutOrder,
+		VerticalAlignment = Enum.VerticalAlignment.Bottom,
+		HorizontalAlignment = Enum.HorizontalAlignment.Right,
+	}, NoteHolder)
+
+	function Window:Notify(o)
+		o = type(o) == "table" and o or { Text = o }
+		local group = New("CanvasGroup", {
+			BackgroundTransparency = 1,
+			Size = UDim2.fromOffset(220, 38),
+			GroupTransparency = 1,
+		}, NoteHolder)
+		local card = Box(group, 0, 0, 220, 38, { C.Black, C.Line }, nil, G.p)
+		Fill(card, 1, 1, 2, 36, C.Accent)
+		Txt(card, 10, 15, tostring(o.Title or Title), C.Accent2, nil, 200)
+		local body = Txt(card, 10, 30, tostring(o.Text or ""), C.Text, nil, 204)
+		body.TextTruncate = Enum.TextTruncate.AtEnd
+		Tw(group, 0.2, { GroupTransparency = 0 })
+		task.delay(tonumber(o.Duration) or 4, function()
+			Tw(group, 0.25, { GroupTransparency = 1 })
+			task.wait(0.3)
+			group:Destroy()
+		end)
+		return group
+	end
+
+	Library.Notify = function(_, o)
+		return Window:Notify(o)
+	end
+
+	function Window:SetKeybindList(v)
+		KeyListFrame.Visible = v == true
+	end
+
+	function Window:SetWatermark(v)
+		Watermark.Visible = v == true
+	end
 
 	SetMenu(true)
 
@@ -1785,7 +1974,7 @@ function Library:CreateWindow(opts)
 	end))
 
 	function Window:AddHomeManager()
-		local page = self:AddPage("Home", "house")
+		local page = self:AddPage("Home", "home")
 		local tab = page:AddTab("Home")
 		tab.Build = HomeBuild
 		return page
@@ -1843,7 +2032,7 @@ function Library:CreateWindow(opts)
 			end,
 		})
 
-		local panel = Box(Root, 570, 176, 150, 190, { C.Black, C.Line }, nil, G.w)
+		local panel = Box(Root, 570, 0, 150, 190, { C.Black, C.Line }, nil, G.w)
 		panel.Visible = false
 		Grad(Fill(panel, 1, 1, 148, 2, C.White), C.Dark, C.Accent, 0)
 		Txt(panel, 11, 19, "ESP Preview", C.Text)
@@ -1968,6 +2157,8 @@ function Library:CreateWindow(opts)
 		for flag, it in pairs(Library.Items) do
 			if it.t == "t" then
 				data[flag] = { v = it.v, c = it.col and it.col:ToHex() or nil }
+			elseif it.t == "k" then
+				data[flag] = { v = it.v, m = it.mode }
 			elseif it.t == "s" or it.t == "i" then
 				data[flag] = { v = it.v }
 			elseif it.t == "c" then
@@ -1990,6 +2181,13 @@ function Library:CreateWindow(opts)
 						end
 						if e.c and it.col then
 							it:SetColor(e.c)
+						end
+					elseif it.t == "k" then
+						if e.m == "Toggle" or e.m == "Hold" or e.m == "Always" then
+							it.mode = e.m
+						end
+						if e.v ~= nil then
+							it:Set(e.v)
 						end
 					elseif it.t == "s" or it.t == "i" then
 						if e.v ~= nil then
